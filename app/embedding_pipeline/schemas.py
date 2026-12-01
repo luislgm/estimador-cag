@@ -6,9 +6,16 @@ embeber: un sector desconocido, unas horas totales que no cuadran con los compon
 una dependencia a un componente que no existe en el presupuesto.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 Sector = Literal["finance", "ecommerce", "healthcare", "industrial"]
 Complexity = Literal["low", "medium", "high"]
@@ -85,6 +92,78 @@ class IngestRequest(BaseModel):
         if duplicated:
             raise ValueError(f"budget_id repetidos: {duplicated}")
         return self
+
+
+StrategyName = Literal[
+    "structural",
+    "fixed_size",
+    "recursive",
+    "sentence_window",
+    "hierarchical",
+    "semantic",
+    "propositional",
+    "contextual_retrieval",
+]
+# Las que no llaman a ninguna API al trocear: gratis e instantáneas (solo se paga embeberlas)
+FREE_STRATEGIES: list[StrategyName] = [
+    "structural",
+    "fixed_size",
+    "recursive",
+    "sentence_window",
+    "hierarchical",
+]
+ALL_STRATEGIES: list[StrategyName] = list(get_args(StrategyName))
+Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class CompareRequest(IngestRequest):
+    strategies: list[StrategyName] = Field(
+        default_factory=lambda: list(FREE_STRATEGIES),
+        min_length=1,
+        description="Estrategias a comparar. semantic, propositional y contextual_retrieval "
+        "llaman a la API de OpenAI al trocear: cuestan dinero y tardan más.",
+    )
+    queries: list[Query] = Field(
+        default_factory=list, max_length=20, description="Consultas para el top-k por coseno"
+    )
+    top_k: int = Field(default=3, ge=1, le=10)
+
+    @field_validator("strategies")
+    @classmethod
+    def dedupe(cls, strategies: list[StrategyName]) -> list[StrategyName]:
+        return list(dict.fromkeys(strategies))
+
+
+class StrategyStats(BaseModel):
+    strategy: StrategyName
+    chunks: int
+    tokens_min: int
+    tokens_p50: float
+    tokens_p95: float
+    tokens_max: int
+    orphan_chunks: int = Field(..., description="Chunks de menos de 20 tokens")
+    obese_chunks: int = Field(..., description="Chunks de más de 800 tokens")
+    ingestion_api_calls: int = Field(..., description="Llamadas extra a la API al trocear")
+    ingestion_cost_usd: float = Field(..., description="Coste de esas llamadas")
+    embedding_cost_usd: float = Field(..., description="Coste de embeber los chunks")
+    chunking_seconds: float
+
+
+class TopChunk(BaseModel):
+    chunk_id: str
+    similarity: float
+    preview: str
+
+
+class QueryResult(BaseModel):
+    query: str
+    strategy: StrategyName
+    top: list[TopChunk]
+
+
+class CompareResponse(BaseModel):
+    stats: list[StrategyStats]
+    results: list[QueryResult]
 
 
 class IngestStats(BaseModel):

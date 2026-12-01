@@ -71,16 +71,19 @@ class OpenAIEmbedder:
     def embed_one(self, text: str) -> list[float]:
         return self._embed_batch([text])[0]
 
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """Un vector por texto, en el mismo orden, con una petición por lote."""
+        vectors = []
+        for start in range(0, len(texts), self.batch_size):
+            vectors += self._embed_batch(texts[start : start + self.batch_size])
+        return vectors
+
     def embed_many(self, chunks: list[Chunk]) -> list[EmbeddedChunk]:
-        embedded = []
-        for start in range(0, len(chunks), self.batch_size):
-            batch = chunks[start : start + self.batch_size]
-            vectors = self._embed_batch([c.text for c in batch])
-            embedded += [
-                EmbeddedChunk(**chunk.model_dump(), embedding=vector)
-                for chunk, vector in zip(batch, vectors, strict=True)
-            ]
-        return embedded
+        vectors = self.embed_texts([c.text for c in chunks])
+        return [
+            EmbeddedChunk(**chunk.model_dump(), embedding=vector)
+            for chunk, vector in zip(chunks, vectors, strict=True)
+        ]
 
     def _embed_batch(self, texts: list[str]) -> list[list[float]]:
         for attempt in range(len(RETRY_DELAYS_S) + 1):

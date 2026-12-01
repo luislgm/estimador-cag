@@ -72,8 +72,8 @@ def fake_embedder(errors=(), batch_size=100) -> tuple[OpenAIEmbedder, FakeEmbedd
 def test_sample_budgets_are_valid():
     request = IngestRequest(budgets=SAMPLE)
 
-    assert len(request.budgets) == 15
-    assert sum(len(b.components) for b in request.budgets) == 52
+    assert len(request.budgets) == 16
+    assert sum(len(b.components) for b in request.budgets) == 54
 
 
 @pytest.mark.parametrize(

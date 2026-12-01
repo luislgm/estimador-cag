@@ -7,6 +7,10 @@
 - 503: falta OPENAI_API_KEY.
 - 500: la API de embeddings ha fallado. Al cliente, un mensaje genérico; el detalle, al log.
 
+POST /embeddings/compare: varias estrategias de chunking sobre los mismos presupuestos, con
+sus estadísticas y el top-k de cada una para unas consultas (ver comparison.py). Mismos
+códigos de error.
+
 Es un endpoint síncrono (`def`): el SDK de OpenAI que usa el embedder es síncrono, y FastAPI
 lo ejecuta en su pool de hilos sin bloquear el resto de peticiones.
 """
@@ -17,13 +21,21 @@ import openai
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.embedding_pipeline.chunker import JSONStructuralChunker
+from app.embedding_pipeline.chunker import ChunkingError, JSONStructuralChunker
+from app.embedding_pipeline.comparison import ChunkingComparator
 from app.embedding_pipeline.embedder import (
     EmbeddingsNotConfigured,
     OpenAIEmbedder,
     estimate_cost_usd,
 )
-from app.embedding_pipeline.schemas import IngestRequest, IngestResponse, IngestStats
+from app.embedding_pipeline.schemas import (
+    CompareRequest,
+    CompareResponse,
+    IngestRequest,
+    IngestResponse,
+    IngestStats,
+)
+from app.embedding_pipeline.strategies import build_chunker
 
 log = structlog.get_logger(module=__name__)
 
@@ -37,14 +49,13 @@ def get_embedder() -> OpenAIEmbedder:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
-@router.post(
-    "/ingest",
-    response_model=IngestResponse,
-    responses={
-        500: {"description": "Error de la API de embeddings"},
-        503: {"description": "Falta OPENAI_API_KEY"},
-    },
-)
+ERROR_RESPONSES = {
+    500: {"description": "Error de la API de OpenAI"},
+    503: {"description": "Falta OPENAI_API_KEY"},
+}
+
+
+@router.post("/ingest", response_model=IngestResponse, responses=ERROR_RESPONSES)
 def ingest(
     request: IngestRequest, embedder: Annotated[OpenAIEmbedder, Depends(get_embedder)]
 ) -> IngestResponse:
@@ -65,3 +76,31 @@ def ingest(
     )
     log.info("embedding_ingest_completed", **stats.model_dump())
     return IngestResponse(chunks=embedded, stats=stats)
+
+
+@router.post("/compare", response_model=CompareResponse, responses=ERROR_RESPONSES)
+def compare(
+    request: CompareRequest, embedder: Annotated[OpenAIEmbedder, Depends(get_embedder)]
+) -> CompareResponse:
+    """Compara estrategias de chunking: estadísticas del corpus y top-k por consulta.
+
+    Por defecto, solo las estrategias que no llaman a ninguna API al trocear. semantic,
+    propositional y contextual_retrieval cuestan dinero y pueden tardar minutos.
+    """
+    chunkers = [build_chunker(name, embedder) for name in request.strategies]
+    try:
+        response = ChunkingComparator(chunkers, embedder).run(
+            request.budgets, request.queries, request.top_k
+        )
+    except (openai.OpenAIError, ChunkingError) as e:
+        log.error("chunking_compare_failed", error_type=type(e).__name__, error=str(e))
+        raise HTTPException(
+            status_code=500, detail="No se ha podido completar la comparación"
+        ) from e
+    log.info(
+        "chunking_compare_completed",
+        strategies=request.strategies,
+        queries=len(request.queries),
+        chunks={s.strategy: s.chunks for s in response.stats},
+    )
+    return response

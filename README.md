@@ -49,7 +49,8 @@ estimador-cag/
 │   │   ├── cache.py            # Caché exacta en Redis
 │   │   └── semantic_cache.py   # Caché semántica (Redis Stack + embeddings)
 │   ├── ingestion/              # Ingesta de datos: catálogo, parsers, limpieza, seudonimización
-│   ├── embedding_pipeline/     # Presupuestos JSON -> chunks estructurales -> embeddings
+│   ├── embedding_pipeline/     # Presupuestos JSON -> chunks -> embeddings
+│   │   └── strategies/         # Siete estrategias de chunking para comparar con la estructural
 │   ├── persistence.py          # Base de datos de la ingesta (SQLAlchemy): seudónimos y trabajos
 │   ├── logging_config.py       # Logs estructurados (structlog)
 │   └── tracing.py              # Trazas del LLM en Arize Phoenix (opcional)
@@ -63,7 +64,9 @@ estimador-cag/
 │   └── stress/                 # Prueba de carga del CAG (ver evals/stress/REPORT.md)
 ├── streamlit_app.py            # Cliente Streamlit (formulario)
 ├── pages/1_Ingesta.py          # Página de Streamlit para la ingesta de datos
+├── pages/2_Chunking.py         # Página de Streamlit para comparar estrategias de chunking
 ├── scripts/compare.py          # Similitud coseno entre dos textos (sanity check de embeddings)
+├── scripts/compare_chunkers.py # Comparación de estrategias de chunking
 ├── .env.example                # Plantilla de variables de entorno
 └── pyproject.toml              # Dependencias (gestionadas con uv)
 ```
@@ -110,6 +113,8 @@ cp .env.example .env
 | `SESSION_COMPRESSION_ENABLED` | Anclas y resumen de los turnos que salen de la ventana (si no, se descartan) | `true` |
 | `SESSION_MAX_ANCHORS` | Turnos antiguos que se conservan literales como anclas (0 = todo al resumen) | `4` |
 | `ACB_MAX_ITERATIONS` | Vueltas como mucho del ciclo Actor-Critic-Boss (cada una: actor + crítico) | `2` |
+| `PROPOSITIONAL_CHUNKER_MODEL` | Modelo de OpenAI de la estrategia de chunking proposicional | `gpt-4o-mini` |
+| `CONTEXTUAL_CHUNKER_MODEL` | Modelo de OpenAI de la estrategia Contextual Retrieval | `gpt-4o-mini` |
 
 Ejemplos de configuración:
 
@@ -629,7 +634,7 @@ Para ingerir fuentes con datos personales hace falta `PII_SALT` en el `.env` (un
 
 ## Pipeline de embeddings (sesión 7)
 
-[`app/embedding_pipeline/`](app/embedding_pipeline/) convierte presupuestos históricos en JSON ([`data/budgets_sample.json`](data/budgets_sample.json), 15 presupuestos y 52 componentes) en vectores listos para la búsqueda semántica:
+[`app/embedding_pipeline/`](app/embedding_pipeline/) convierte presupuestos históricos en JSON ([`data/budgets_sample.json`](data/budgets_sample.json), 16 presupuestos y 54 componentes) en vectores listos para la búsqueda semántica:
 
 ```
 presupuestos -> JSONStructuralChunker (un componente = un chunk) -> OpenAIEmbedder -> chunks con su embedding
@@ -659,7 +664,47 @@ uv run python scripts/compare.py --text-a "OAuth 2.0 authentication backend for 
 docker compose exec api python scripts/compare.py --text-a "..." --text-b "..."
 ```
 
-Los resultados del sanity check con las tres parejas del ejercicio, y su lectura, están en [`SANITY_CHECK.md`](app/embedding_pipeline/SANITY_CHECK.md).
+Los resultados del sanity check con las tres parejas del ejercicio, y su lectura, están en [`SANITY_CHECK.md`](app/embedding_pipeline/SANITY_CHECK.md). Se midió con los 15 presupuestos que había entonces; después se añadió el monolito `BUD-2024-016`.
+
+### Comparación de estrategias de chunking
+
+El chunker estructural es una opción entre varias. [`strategies/`](app/embedding_pipeline/strategies/) implementa otras siete detrás de la misma interfaz `Chunker` (presupuestos de entrada, chunks de salida):
+
+| Estrategia | Unidad | Llama a la API al trocear |
+|---|---|---|
+| `structural` | un componente con la cabecera del presupuesto | no |
+| `fixed_size` | ventana de 128 tokens con 16 de solape | no |
+| `recursive` | párrafo, línea, frase o palabra, hasta 128 tokens | no |
+| `sentence_window` | una frase (con ±2 frases de contexto en `metadata.window_text`) | no |
+| `hierarchical` | el presupuesto entero (padre) y sus componentes (hijos) | no |
+| `semantic` | frases consecutivas hasta un cambio de tema | embeddings de todas las frases |
+| `propositional` | un hecho atómico, extraído por un LLM | un LLM por componente |
+| `contextual_retrieval` | componente con un párrafo de contexto escrito por un LLM | un LLM por componente |
+
+El splitter recursivo, el troceo por frases y el chunker semántico están escritos a mano (sin LangChain ni NLTK): son pocas líneas y no hay que descargar modelos dentro del contenedor ni en el CI. Las dos estrategias con LLM usan `gpt-4o-mini` con la misma clave de OpenAI (configurable con `PROPOSITIONAL_CHUNKER_MODEL` y `CONTEXTUAL_CHUNKER_MODEL`).
+
+[`comparison.py`](app/embedding_pipeline/comparison.py) trocea el corpus con cada estrategia y calcula dos cosas:
+- **Estadísticas por estrategia:** número de chunks; tokens por chunk (mínimo, p50, p95, máximo); huérfanos (menos de 20 tokens) y obesos (más de 800); coste y tiempo de trocear y de embeber.
+- **Top-k por coseno** de cada estrategia para unas consultas (por defecto, las 6 de [`data/test_queries.json`](data/test_queries.json)).
+
+Hay tres formas de lanzarlo:
+
+```bash
+# Script: las cinco estrategias gratuitas, o todas con --strategies all
+uv run python scripts/compare_chunkers.py
+uv run python scripts/compare_chunkers.py --strategies all --output informe.md
+docker compose exec api python scripts/compare_chunkers.py --strategies structural,recursive --query "payment gateway"
+```
+
+- **API:** `POST /embeddings/compare`, con `budgets`, `strategies` (por defecto las gratuitas), `queries` y `top_k`.
+- **Streamlit:** la página **Chunking** ([`pages/2_Chunking.py`](pages/2_Chunking.py)).
+
+Con las 8 estrategias, la comparación cuesta alrededor de un céntimo y tarda algo más de un minuto. Los resultados y su análisis están en [`COMPARISON_REPORT.md`](app/embedding_pipeline/COMPARISON_REPORT.md). Resumen:
+- Las unidades pequeñas (frases, proposiciones) sacan las similitudes más altas, pero recuperan frases sin horas ni contexto.
+- El componente monolito (1.391 tokens) no lo encuentra el chunker estructural, porque su vector no representa nada concreto.
+- Contextual Retrieval no mejora al estructural, porque este ya lleva la cabecera del proyecto.
+
+[`data/budgets_sample.json`](data/budgets_sample.json) tiene ahora 16 presupuestos. El curso añade otro, `BUD-2024-017`, que no se ha incluido: sus horas totales (160) no cuadran con las de sus componentes (140), y los esquemas lo rechazan.
 
 ## Integración continua
 

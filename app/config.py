@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     # personales: con una sal conocida, los hashes se podrían revertir por fuerza bruta.
     pii_salt: SecretStr | None = None
 
+    # Estrategias de chunking que llaman a un LLM al trocear (POST /embeddings/compare). Usan
+    # la clave de OpenAI de los embeddings; un modelo pequeño basta
+    propositional_chunker_model: str = "gpt-4o-mini"
+    contextual_chunker_model: str = "gpt-4o-mini"
+
     # Trazas de las llamadas al LLM en Arize Phoenix (opcional: sin endpoint no se activa)
     phoenix_collector_endpoint: str | None = None
     phoenix_project_name: str = "estimador-cag"
