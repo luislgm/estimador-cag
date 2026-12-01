@@ -82,11 +82,11 @@ class EmbeddedChunk(Chunk):
     embedding: list[float]
 
 
-class IngestRequest(BaseModel):
+class BudgetsRequest(BaseModel):
     budgets: list[Budget] = Field(..., min_length=1)
 
     @model_validator(mode="after")
-    def unique_budgets(self) -> "IngestRequest":
+    def unique_budgets(self) -> "BudgetsRequest":
         ids = [b.budget_id for b in self.budgets]
         duplicated = sorted({i for i in ids if ids.count(i) > 1})
         if duplicated:
@@ -116,7 +116,7 @@ ALL_STRATEGIES: list[StrategyName] = list(get_args(StrategyName))
 Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
-class CompareRequest(IngestRequest):
+class CompareRequest(BudgetsRequest):
     strategies: list[StrategyName] = Field(
         default_factory=lambda: list(FREE_STRATEGIES),
         min_length=1,
@@ -166,13 +166,57 @@ class CompareResponse(BaseModel):
     results: list[QueryResult]
 
 
-class IngestStats(BaseModel):
-    total_budgets: int
-    total_chunks: int
-    total_tokens: int
-    estimated_cost_usd: float
+# --- Almacén vectorial (pgvector): ingesta y búsqueda ---
+
+
+class IngestRequest(BaseModel):
+    source_path: str = Field(
+        ...,
+        min_length=1,
+        max_length=500,
+        description="Origen del presupuesto. Es único: identifica el documento y hace la "
+        "ingesta idempotente (un segundo intento devuelve 409).",
+        examples=["data/budgets/budget_2024_q1_fintech.json"],
+    )
+    document_type: str = Field(
+        default="historical_budget", min_length=1, max_length=50, examples=["historical_budget"]
+    )
+    content: Budget = Field(..., description="El presupuesto completo, tal cual viene en JSON")
 
 
 class IngestResponse(BaseModel):
-    chunks: list[EmbeddedChunk]
-    stats: IngestStats
+    document_id: int
+    chunks_created: int
+    embedding_dimension: int
+    ingestion_time_ms: int
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., examples=["REST API with OAuth authentication for fintech sector"])
+    k: int = Field(default=5, ge=1, le=50)
+
+    @field_validator("query")
+    @classmethod
+    def not_blank(cls, query: str) -> str:
+        query = query.strip()
+        if not query:
+            raise ValueError("la consulta no puede estar vacía")
+        if len(query) > 2000:
+            raise ValueError("la consulta no puede pasar de 2.000 caracteres")
+        return query
+
+
+class SearchResult(BaseModel):
+    chunk_id: int
+    document_id: int
+    chunk_type: str
+    content: str
+    distance: float = Field(..., description="Distancia coseno: 0 idénticos, 1 sin relación")
+    metadata: dict[str, Any]
+
+
+class SearchResponse(BaseModel):
+    query: str
+    k: int
+    search_time_ms: int
+    results: list[SearchResult]

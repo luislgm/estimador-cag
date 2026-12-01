@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import httpx
 import openai
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.config import get_settings
@@ -22,9 +21,7 @@ from app.embedding_pipeline.embedder import (
     cosine_similarity,
     estimate_cost_usd,
 )
-from app.embedding_pipeline.router import get_embedder
-from app.embedding_pipeline.schemas import Budget, IngestRequest
-from app.main import app
+from app.embedding_pipeline.schemas import Budget, BudgetsRequest
 
 ROOT = Path(__file__).resolve().parent.parent
 SAMPLE = json.loads((ROOT / "data" / "budgets_sample.json").read_text("utf-8"))
@@ -70,7 +67,7 @@ def fake_embedder(errors=(), batch_size=100) -> tuple[OpenAIEmbedder, FakeEmbedd
 
 
 def test_sample_budgets_are_valid():
-    request = IngestRequest(budgets=SAMPLE)
+    request = BudgetsRequest(budgets=SAMPLE)
 
     assert len(request.budgets) == 16
     assert sum(len(b.components) for b in request.budgets) == 54
@@ -96,7 +93,7 @@ def test_invalid_budgets_are_rejected(change, message):
 
 def test_duplicated_budgets_in_a_request_are_rejected():
     with pytest.raises(ValidationError, match="budget_id repetidos"):
-        IngestRequest(budgets=[SAMPLE[0], SAMPLE[0]])
+        BudgetsRequest(budgets=[SAMPLE[0], SAMPLE[0]])
 
 
 # --- Chunker ---
@@ -125,6 +122,7 @@ def test_one_chunk_per_component_with_parent_context():
         "year": 2024,
         "complexity": "high",
         "estimated_hours": 120,
+        "tech_stack": ["ruby_on_rails", "postgresql", "redis"],
     }
     assert first.token_count == count_tokens(first.text) > 0
 
@@ -198,64 +196,6 @@ def test_cost_and_cosine_similarity():
         cosine_similarity([1], [1, 2])
     with pytest.raises(ValueError, match="nulo"):
         cosine_similarity([0, 0], [1, 1])
-
-
-# --- Endpoint ---
-
-
-@pytest.fixture
-def api():
-    embedder, fake = fake_embedder()
-    app.dependency_overrides[get_embedder] = lambda: embedder
-    yield TestClient(app), fake
-    app.dependency_overrides.clear()
-
-
-def test_ingest_returns_embedded_chunks_and_stats(api):
-    client, fake = api
-
-    response = client.post("/embeddings/ingest", json={"budgets": SAMPLE[:2]})
-
-    body = response.json()
-    assert response.status_code == 200
-    n = sum(len(b["components"]) for b in SAMPLE[:2])
-    assert len(body["chunks"]) == n and len(fake.calls) == 1  # un solo lote
-    tokens = sum(c["token_count"] for c in body["chunks"])
-    assert body["stats"] == {
-        "total_budgets": 2,
-        "total_chunks": n,
-        "total_tokens": tokens,
-        "estimated_cost_usd": estimate_cost_usd(tokens),
-    }
-    assert body["chunks"][0]["embedding"] == [float(len(body["chunks"][0]["text"])), 0.0, 1.0]
-
-
-def test_ingest_validation_errors_return_422(api):
-    client, _ = api
-    budget = copy.deepcopy(SAMPLE[0])
-    budget["client_metadata"]["sector"] = "gaming"
-
-    assert client.post("/embeddings/ingest", json={"budgets": [budget]}).status_code == 422
-    assert client.post("/embeddings/ingest", json={"budgets": []}).status_code == 422
-
-
-def test_embedding_api_errors_return_a_generic_500(api):
-    client, fake = api
-    fake.errors = [openai.APIConnectionError(request=httpx.Request("POST", "https://x"))]
-
-    response = client.post("/embeddings/ingest", json={"budgets": SAMPLE[:1]})
-
-    assert response.status_code == 500
-    assert response.json() == {"detail": "No se han podido generar los embeddings"}
-
-
-def test_ingest_without_api_key_returns_503(monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    get_settings.cache_clear()
-
-    response = TestClient(app).post("/embeddings/ingest", json={"budgets": SAMPLE[:1]})
-
-    assert response.status_code == 503 and "OPENAI_API_KEY" in response.json()["detail"]
 
 
 # --- compare.py ---

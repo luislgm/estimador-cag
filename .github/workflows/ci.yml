@@ -43,6 +43,23 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    # Postgres con pgvector para los tests del almacén vectorial (tests/test_vector_store.py)
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg17
+        env:
+          POSTGRES_USER: estimador
+          POSTGRES_PASSWORD: estimador
+          POSTGRES_DB: estimador_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U estimador -d estimador_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+psycopg://estimador:estimador@localhost:5432/estimador_test
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

@@ -54,7 +54,7 @@ estimador-cag/
 │   ├── persistence.py          # Base de datos de la ingesta (SQLAlchemy): seudónimos y trabajos
 │   ├── logging_config.py       # Logs estructurados (structlog)
 │   └── tracing.py              # Trazas del LLM en Arize Phoenix (opcional)
-├── alembic/                    # Migraciones de la base de datos de la ingesta
+├── alembic/                    # Migraciones: ingesta (0001) y almacén vectorial pgvector (0002)
 ├── data/                       # Catálogo de fuentes (catalog.yaml) y datos de ejemplo (seed/)
 ├── evals/                      # Evals con el LLM real: golden dataset, métricas y runner
 │   ├── golden_dataset.json     # Casos de referencia y lo que se espera de cada uno
@@ -67,6 +67,7 @@ estimador-cag/
 ├── pages/2_Chunking.py         # Página de Streamlit para comparar estrategias de chunking
 ├── scripts/compare.py          # Similitud coseno entre dos textos (sanity check de embeddings)
 ├── scripts/compare_chunkers.py # Comparación de estrategias de chunking
+├── scripts/query_examples.py   # Cinco consultas de ejemplo contra POST /search
 ├── .env.example                # Plantilla de variables de entorno
 └── pyproject.toml              # Dependencias (gestionadas con uv)
 ```
@@ -643,16 +644,7 @@ presupuestos -> JSONStructuralChunker (un componente = un chunk) -> OpenAIEmbedd
 - **Chunker estructural** ([`chunker.py`](app/embedding_pipeline/chunker.py)): un chunk por componente, sin partir por tamaño ni solapar. El texto empieza con el contexto del presupuesto (proyecto, sector, año y tecnología principal), para que un "Authentication backend" no pierda a qué proyecto pertenece. Los campos filtrables (sector, tecnología, año, complejidad, horas) van en `metadata` y no se embeben. `chunk_id` = `{budget_id}::{component_id}`, y `token_count` se cuenta con tiktoken.
 - **Embedder** ([`embedder.py`](app/embedding_pipeline/embedder.py)): `text-embedding-3-small` (1536 dimensiones) con el SDK de OpenAI, en lotes de 100 textos por petición. Si OpenAI devuelve *rate limit*, reintenta 3 veces (esperando 1, 2 y 4 s); el resto de errores se propagan. Registra cada lote (chunks, tokens y latencia) y estima el coste (0,02 USD por millón de tokens).
 - **Esquemas** ([`schemas.py`](app/embedding_pipeline/schemas.py)): sector y complejidad cerrados; las horas totales tienen que cuadrar con los componentes y las dependencias, apuntar a componentes del mismo presupuesto. Si no, 422.
-- Los vectores se devuelven por HTTP y no se guardan: la persistencia (pgvector) y la búsqueda llegan en la sesión 8.
-
-**Endpoint** (también desde http://localhost:8000/docs, sección *embeddings*):
-
-```bash
-python -c "import json; print(json.dumps({'budgets': json.load(open('data/budgets_sample.json'))}))" > /tmp/ingest.json
-curl -s -X POST http://localhost:8000/embeddings/ingest -H "Content-Type: application/json" -d @/tmp/ingest.json
-```
-
-Devuelve `chunks` (cada uno con `chunk_id`, `text`, `metadata`, `token_count` y `embedding`) y `stats` (`total_budgets`, `total_chunks`, `total_tokens`, `estimated_cost_usd`). Errores: 422 si el JSON no cumple el esquema, 503 sin `OPENAI_API_KEY` y 500 si falla la API de embeddings (mensaje genérico; el detalle va al log).
+- Desde la sesión 8, `POST /embeddings/ingest` guarda los chunks y sus vectores en Postgres + pgvector (ver [Almacén vectorial](#almacén-vectorial-pgvector-sesión-8)).
 
 **Similitud entre dos textos** ([`scripts/compare.py`](scripts/compare.py)), que necesita `OPENAI_API_KEY`:
 
@@ -705,6 +697,47 @@ Con las 8 estrategias, la comparación cuesta alrededor de un céntimo y tarda a
 - Contextual Retrieval no mejora al estructural, porque este ya lleva la cabecera del proyecto.
 
 [`data/budgets_sample.json`](data/budgets_sample.json) tiene ahora 16 presupuestos. El curso añade otro, `BUD-2024-017`, que no se ha incluido: sus horas totales (160) no cuadran con las de sus componentes (140), y los esquemas lo rechazan.
+
+## Almacén vectorial: pgvector (sesión 8)
+
+Los presupuestos y sus chunks se guardan en Postgres con la extensión pgvector (imagen `pgvector/pgvector:0.8.1-pg17` en el `docker-compose.yml`). El esquema lo crea la migración de Alembic [`0002_vector_store.py`](alembic/versions/0002_vector_store.py), que se aplica sola al arrancar la API. Los modelos y las consultas están en [`store.py`](app/embedding_pipeline/store.py), y la sesión async (SQLAlchemy 2 + asyncpg) en [`db.py`](app/embedding_pipeline/db.py).
+
+**`POST /embeddings/ingest`**: un presupuesto por petición.
+- Entrada: `{"source_path": "...", "document_type": "historical_budget", "content": {presupuesto}}`.
+- Salida: `{"document_id", "chunks_created", "embedding_dimension", "ingestion_time_ms"}`.
+- Si ya hay un documento con ese `source_path`, devuelve **409** con su `document_id`.
+- Los embeddings se calculan en un solo lote antes de insertar nada. El documento y sus chunks se insertan en una transacción, así que si OpenAI falla no queda un documento sin chunks.
+
+**`POST /search`**: `{"query": "...", "k": 5}` devuelve los k chunks más cercanos (`chunk_id`, `document_id`, `chunk_type`, `content`, `distance` y `metadata`) y el tiempo de búsqueda.
+
+**Ejemplos** ([`scripts/query_examples.py`](scripts/query_examples.py)): cinco consultas desde ángulos distintos (componente conocido, reformulación, dominio ajeno, ambigua y muy específica), con el top-5 de cada una. `--ingest` ingiere antes los 16 presupuestos de ejemplo; los que ya estén devuelven 409 y se saltan. La salida contra el corpus está en [`output_examples.txt`](scripts/output_examples.txt).
+
+```bash
+docker compose run --rm api python scripts/query_examples.py --ingest
+uv run python scripts/query_examples.py        # fuera del contenedor, contra http://localhost:8000
+```
+
+Qué se ve en la salida:
+- **Componente conocido:** encuentra el `OAuth 2.0 authentication backend` (distancia 0,41).
+- **Reformulación sin ninguna palabra en común:** encuentra el mismo componente a la misma distancia (0,41).
+- **Dominio ajeno (reservas de restaurante):** devuelve lo más parecido que hay (reserva de franjas de reparto, citas médicas), pero más lejos, a 0,57 o más.
+- **Consulta ambigua:** cinco resultados de cinco proyectos distintos casi empatados (0,598–0,615), sin un ganador claro.
+- **Monolito y microservicios:** los dos componentes del monolito quedan primero. El pequeño (0,56) supera al obeso de 1.391 tokens (0,62): la dilución del chunk obeso que ya se vio en la comparación de chunking.
+- **Tiempos:** unos 300 ms por consulta, casi todos de la llamada a OpenAI para embeber la consulta. La primera tarda más (2,3 s) porque abre la conexión.
+
+### Decisiones del esquema
+
+- **Dos tablas (`documents` y `chunks`) en vez de una.** Un presupuesto produce N chunks. Con una sola tabla, la metadata del presupuesto se repetiría en cada chunk y no habría integridad referencial. Con dos y `ON DELETE CASCADE`, borrar un presupuesto borra todos sus chunks de una vez, y el presupuesto tiene su propia fila para la metadata de documento y para la clave de idempotencia (`source_path`, con índice **único**: así un segundo intento simultáneo también acaba en 409, no en un duplicado).
+- **Metadata en JSONB y no en columnas.** Lo estable y por lo que siempre se consulta va en columnas tipadas (`document_type`, `chunk_type`, fechas). Lo variable, que el chunker puede enriquecer sin migrar el esquema (sector, componente, horas, `tech_stack`), va en JSONB. El índice GIN permite filtrar por cualquier clave sin tocar el esquema.
+- **`cosine_distance` (operador `<=>`) y no L2 ni producto interno.** Los embeddings de OpenAI están normalizados, así que coseno y producto interno ordenan igual, y L2 también, salvo una transformación monótona. Se usa coseno por convención en RAG y, sobre todo, para que coincida con el operator class del futuro índice (`vector_cosine_ops`). Si el operador de la consulta y el del índice no coinciden, Postgres ignora el índice sin avisar y hace un sequential scan.
+- **Sin índice vectorial todavía.** Es deliberado: con 54 chunks, el sequential scan es exacto y rápido, y sirve de línea base para medir lo que aporta un índice HNSW o IVFFlat (latencia, recall, coste de construcción). La columna `embedding` es `vector(1536)`, la dimensión de `text-embedding-3-small`, fija porque cambiarla obliga a re-embeber todo el corpus. Es nullable, para poder rellenar el vector más tarde si en el futuro la ingesta es asíncrona.
+
+**Tests:** los del almacén vectorial necesitan un Postgres con pgvector de verdad, porque SQLite no tiene el tipo `vector` ni JSONB. Se activan con `TEST_DATABASE_URL`; en el CI hay un servicio de pgvector en el workflow. En local, con el `docker compose` levantado:
+
+```bash
+docker compose exec postgres psql -U estimador -c "CREATE DATABASE estimador_test"   # una vez
+TEST_DATABASE_URL=postgresql+psycopg://estimador:estimador@localhost:5432/estimador_test uv run pytest
+```
 
 ## Integración continua
 

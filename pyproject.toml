@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.13",
     "arize-phoenix-otel>=0.17.2",
+    "asyncpg>=0.29",
     "es-core-news-sm",
     "faker>=24.0",
     "fastapi>=0.143.3",
@@ -18,6 +19,7 @@ dependencies = [
     "openpyxl>=3.1",
     "pandas>=2.2",
     "pandera>=0.20",
+    "pgvector>=0.3",
     "presidio-analyzer>=2.2",
     "psycopg[binary]>=3.1",
     "pydantic-settings>=2.16.0",
@@ -29,7 +31,7 @@ dependencies = [
     "redis>=8.1.0",
     "redisvl>=0.31.0",
     "spacy>=3.8",
-    "sqlalchemy>=2.0",
+    "sqlalchemy[asyncio]>=2.0",
     "structlog>=26.1.0",
     "tiktoken>=0.7.0",
     "uvicorn[standard]>=0.54.0",
@@ -77,6 +79,9 @@ filterwarnings = [
 
 [tool.coverage.run]
 source = ["app", "evals"]
+# SQLAlchemy async (almacén vectorial) ejecuta el código en greenlets: sin esto, coverage
+# no ve lo que hay después de cada await a la base de datos
+concurrency = ["thread", "greenlet"]
 
 [tool.coverage.report]
 show_missing = true

@@ -104,6 +104,7 @@ def component_metadata(budget: Budget, component: BudgetComponent) -> dict[str, 
         "year": budget.year,
         "complexity": component.complexity,
         "estimated_hours": component.estimated_hours,
+        "tech_stack": list(component.tech_stack),
     }
 
 

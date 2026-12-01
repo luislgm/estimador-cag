@@ -1,0 +1,102 @@
+Ingesta: 0 presupuestos nuevos, 16 ya estaban.
+
+====================================================================================================
+[Componente conocido] REST API development with JWT authentication for financial sector
+k=5 · 2349 ms
+----------------------------------------------------------------------------------------------------
+1. chunk    1 · distancia 0.4108 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: OAuth 2.0 authentication backend Description: Implementation of OAuth 2.0 flows (authorization code, refresh…
+2. chunk    2 · distancia 0.4760 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: PSD2 open banking connectors Description: Account information and payment initiation endpoints compliant wit…
+3. chunk    3 · distancia 0.4982 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: Transaction ledger service Description: Double-entry transaction ledger with idempotent writes, daily reconc…
+4. chunk    4 · distancia 0.5122 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: Push and email notifications Description: Event-driven notifications for transaction alerts and security eve…
+5. chunk    9 · distancia 0.5258 · budget_component
+   Proyecto: Real-time payments gateway with fraud detection and reconciliation
+   Component: Payment gateway core Description: High-throughput payment authorization and capture service with idempotency…
+
+====================================================================================================
+[Reformulación semántica] secure backend service with token-based access control for banking applications
+k=5 · 601 ms
+----------------------------------------------------------------------------------------------------
+1. chunk    1 · distancia 0.4075 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: OAuth 2.0 authentication backend Description: Implementation of OAuth 2.0 flows (authorization code, refresh…
+2. chunk    2 · distancia 0.4556 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: PSD2 open banking connectors Description: Account information and payment initiation endpoints compliant wit…
+3. chunk    3 · distancia 0.4774 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: Transaction ledger service Description: Double-entry transaction ledger with idempotent writes, daily reconc…
+4. chunk    4 · distancia 0.5353 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: Push and email notifications Description: Event-driven notifications for transaction alerts and security eve…
+5. chunk    9 · distancia 0.5364 · budget_component
+   Proyecto: Real-time payments gateway with fraud detection and reconciliation
+   Component: Payment gateway core Description: High-throughput payment authorization and capture service with idempotency…
+
+====================================================================================================
+[Dominio distinto] mobile application for restaurant reservations
+k=5 · 356 ms
+----------------------------------------------------------------------------------------------------
+1. chunk   24 · distancia 0.5691 · budget_component
+   Proyecto: Grocery delivery app with slot booking and route optimization
+   Component: Delivery slot booking Description: Capacity-aware delivery slot service with optimistic locking to prevent o…
+2. chunk   31 · distancia 0.5810 · budget_component
+   Proyecto: Patient appointment and telemedicine platform with HL7/FHIR integration
+   Component: Appointment scheduling Description: Scheduling engine with clinician availability, resource booking, reminde…
+3. chunk   26 · distancia 0.5862 · budget_component
+   Proyecto: Grocery delivery app with slot booking and route optimization
+   Component: Real-time inventory sync Description: Near-real-time inventory synchronization from store systems with out-o…
+4. chunk   25 · distancia 0.6048 · budget_component
+   Proyecto: Grocery delivery app with slot booking and route optimization
+   Component: Route optimization service Description: Vehicle routing optimization that batches orders into delivery runs …
+5. chunk    4 · distancia 0.6515 · budget_component
+   Proyecto: Mobile banking API with OAuth 2.0 authentication and PSD2 compliance
+   Component: Push and email notifications Description: Event-driven notifications for transaction alerts and security eve…
+
+====================================================================================================
+[Consulta ambigua] integration with external system
+k=5 · 305 ms
+----------------------------------------------------------------------------------------------------
+1. chunk   45 · distancia 0.5980 · budget_component
+   Proyecto: Factory IoT telemetry and predictive maintenance system
+   Component: SCADA dashboard integration Description: Read-only integration with the plant SCADA system to overlay predic…
+2. chunk   37 · distancia 0.5981 · budget_component
+   Proyecto: Pharmacy inventory and prescription fulfillment system
+   Component: Prescription intake and validation Description: Electronic prescription intake with drug-interaction checks,…
+3. chunk   54 · distancia 0.6021 · budget_component
+   Proyecto: Decomposition of a monolithic core banking platform into domain services
+   Component: Anti-corruption layer to legacy channels Description: Adapter layer that translates between the new domain e…
+4. chunk   11 · distancia 0.6030 · budget_component
+   Proyecto: Real-time payments gateway with fraud detection and reconciliation
+   Component: Settlement reconciliation Description: Daily settlement file ingestion and three-way reconciliation between …
+5. chunk   50 · distancia 0.6151 · budget_component
+   Proyecto: Energy grid monitoring and demand-response platform
+   Component: Smart meter data pipeline Description: Ingestion and validation of smart-meter interval data at scale, with …
+
+====================================================================================================
+[Consulta muy específica] migration from monolith to microservices architecture using Kubernetes
+k=5 · 298 ms
+----------------------------------------------------------------------------------------------------
+1. chunk   54 · distancia 0.5617 · budget_component
+   Proyecto: Decomposition of a monolithic core banking platform into domain services
+   Component: Anti-corruption layer to legacy channels Description: Adapter layer that translates between the new domain e…
+2. chunk   53 · distancia 0.6221 · budget_component
+   Proyecto: Decomposition of a monolithic core banking platform into domain services
+   Component: Core banking ledger extraction and strangler migration Description: This component covers the full extractio…
+3. chunk   50 · distancia 0.6677 · budget_component
+   Proyecto: Energy grid monitoring and demand-response platform
+   Component: Smart meter data pipeline Description: Ingestion and validation of smart-meter interval data at scale, with …
+4. chunk   48 · distancia 0.6820 · budget_component
+   Proyecto: Warehouse management system with automated guided vehicle coordination
+   Component: Yard and dock scheduling Description: Dock-door appointment scheduling and yard movement tracking to reduce …
+5. chunk   34 · distancia 0.6888 · budget_component
+   Proyecto: Remote patient monitoring with wearable data ingestion and alerts
+   Component: Wearable data ingestion Description: High-volume ingestion pipeline for heart-rate, SpO2 and activity stream…
+
