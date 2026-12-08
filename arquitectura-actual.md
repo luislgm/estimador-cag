@@ -97,7 +97,12 @@ así que uso un script cliente de pocas líneas que llama al mismo `OpenAIEmbedd
 
 ```python
 # trace_step1.py (se ejecuta con: uv run python trace_step1.py vec_full.json)
-import math, sys, json, tiktoken
+import json
+import math
+import sys
+
+import tiktoken
+
 sys.path.insert(0, ".")
 from app.embedding_pipeline.embedder import OpenAIEmbedder
 
@@ -108,6 +113,7 @@ norm = math.sqrt(sum(x * x for x in vector))
 print(f"chars={len(text)} tokens={tokens}")
 print(f"dimension={len(vector)} norm={norm:.6f}")
 print(f"first={vector[0]!r} last={vector[-1]!r}")
+print("first5=", [round(x, 5) for x in vector[:5]])
 json.dump(vector, open(sys.argv[1], "w"))
 ```
 
@@ -278,7 +284,7 @@ distance  chunk  doc  budget        component
 0.6399    26     7    BUD-2024-007  Real-time inventory sync
 ```
 
-**Comentario.** Los mismos cuatro componentes de BUD-2024-005 que en 2c, más "Real-time inventory
+**Comentario.** Cuatro componentes de un mismo presupuesto, BUD-2024-005 (tienda *headless*), más "Real-time inventory
 sync" de BUD-2024-007 (reparto de comida a domicilio, ecommerce). Ese sí roza una necesidad real: el
 cliente quiere ver el stock en el panel. Recortar la transcripción no cambia el fondo del resultado.
 
@@ -298,12 +304,12 @@ PYTHONUTF8=1 DATABASE_URL="postgresql+psycopg://estimador:estimador@localhost:54
 0.6388 chunk=19 doc=5 BUD-2024-005 | Storefront PWA
 0.6444 chunk=27 doc=8 BUD-2024-008 | Returns portal
 
-## Distancias sobre los 54 chunks: min=0.6083 p25=0.6854 mediana=0.7057 max=0.7751 (rango=0.1669)
+## Distancias sobre los 54 chunks: min=0.6083 p25=0.6868 mediana=0.7057 max=0.7751 (rango=0.1669)
 ## Distancia del top-1 al top-5: 0.6083 -> 0.6444
 ## Documentos en el top-10: {5: 4, 8: 1, 7: 2, 11: 1, 3: 1, 15: 1}
 ```
 
-**Comentario.** Con el texto completo el top-5 es casi igual que con el texto recortado. Las distancias
+**Comentario.** Con el texto completo el top-5 es casi igual que con el texto recortado de 2b: los mismos cuatro componentes de BUD-2024-005, con "Returns portal" en lugar de "Real-time inventory sync". Las distancias
 son altas (la mejor, 0,61: casi nada es "muy parecido") y están comprimidas: los 54 chunks caen en un
 rango de solo 0,167, y del primero al quinto hay 0,036.
 
@@ -311,7 +317,7 @@ rango de solo 0,167, y del primero al quinto hay 0,036.
 
 ```
 ## Intencion destilada (EN): 'online store for gourmet food with loyalty points program, sales dashboard, card payments and order confirmation emails'
-0.4992 chunk=17 | Cart and checkout service
+0.4993 chunk=17 | Cart and checkout service
 0.5596 chunk=16 | Product catalog API
 0.5658 chunk=26 | Real-time inventory sync
 0.5669 chunk=21 | Split order management
@@ -501,29 +507,62 @@ destilada en inglés baja la mejor distancia de 0,608 a 0,499 sin cambiar ni un 
 
 ```python
 # trace_step2.py — uso: uv run python trace_step2.py vec_full.json
-import asyncio, json, sys, statistics
+import asyncio
+import json
+import statistics
+import sys
+from collections import Counter
+
 sys.path.insert(0, ".")
 from app.embedding_pipeline.db import get_sessionmaker
-from app.embedding_pipeline.store import nearest_chunks
 from app.embedding_pipeline.embedder import OpenAIEmbedder
+from app.embedding_pipeline.store import nearest_chunks
 
-def show(rows):
+CONTROLS = [
+    (
+        "Intencion destilada (EN)",
+        "online store for gourmet food with loyalty points program, sales dashboard, "
+        "card payments and order confirmation emails",
+    ),
+    (
+        "Intencion destilada (ES)",
+        "tienda online de productos gourmet con programa de puntos, panel de ventas, "
+        "pago con tarjeta y correo de confirmacion de pedido",
+    ),
+    ("Control fuera de dominio", "quantum chemistry simulation of protein folding on GPU clusters"),
+]
+
+
+def component(row) -> str:
+    flat = " ".join(row.content.split())
+    return flat.split("Component:")[1].split("Description:")[0].strip()
+
+
+def show(rows, with_doc: bool = True) -> None:
     for r in rows:
-        c = " ".join(r.content.split())
-        comp = c.split("Component:")[1].split("Description:")[0].strip()
-        print(f"{r.distance:.4f} chunk={r.id} doc={r.document_id} {r.meta.get('budget_id')} | {comp}")
+        doc = f" doc={r.document_id} {r.meta.get('budget_id')}" if with_doc else ""
+        print(f"{r.distance:.4f} chunk={r.id}{doc} | {component(r)}")
 
-async def main():
+
+async def main() -> None:
     full = json.load(open(sys.argv[1]))
     async with get_sessionmaker()() as s:
+        print("## Transcripcion completa (890 tokens), k=5")
         show(await nearest_chunks(s, full, 5))
-        d = [r.distance for r in await nearest_chunks(s, full, 54)]
-        print(f"min={min(d):.4f} mediana={statistics.median(d):.4f} max={max(d):.4f}")
+        ranked = await nearest_chunks(s, full, 1000)
+        d = [r.distance for r in ranked]
+        q = statistics.quantiles(d, n=4, method="inclusive")
+        print(
+            f"\n## Distancias sobre los {len(d)} chunks: min={min(d):.4f} p25={q[0]:.4f} "
+            f"mediana={statistics.median(d):.4f} max={max(d):.4f} (rango={max(d) - min(d):.4f})"
+        )
+        print(f"## Distancia del top-1 al top-5: {d[0]:.4f} -> {d[4]:.4f}")
+        print(f"## Documentos en el top-10: {dict(Counter(r.document_id for r in ranked[:10]))}")
         emb = OpenAIEmbedder()
-        for q in ("online store for gourmet food with loyalty points program, sales dashboard, "
-                  "card payments and order confirmation emails",
-                  "quantum chemistry simulation of protein folding on GPU clusters"):
-            show(await nearest_chunks(s, emb.embed_one(q), 5))
+        for label, query in CONTROLS:
+            print(f"\n## {label}: {query!r}")
+            show(await nearest_chunks(s, emb.embed_one(query), 5), with_doc=False)
+
 
 asyncio.run(main())
 ```
