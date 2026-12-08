@@ -739,6 +739,46 @@ docker compose exec postgres psql -U estimador -c "CREATE DATABASE estimador_tes
 TEST_DATABASE_URL=postgresql+psycopg://estimador:estimador@localhost:5432/estimador_test uv run pytest
 ```
 
+## Directo de la sesión 8: indexación vectorial y operación
+
+Cómo se indexa (HNSW), se optimiza (halfvec) y se opera (monitorización y mantenimiento) el
+almacén vectorial. Material adaptado del repositorio de la clase; solo toca la capa de datos.
+
+### Scripts Python (`scripts/*_s08.py`)
+
+Se ejecutan con `docker compose run --rm api python scripts/<script>` (o `exec` con el stack
+levantado). Reutilizan la configuración, la sesión async y el embedder del proyecto;
+`s08_common.py` es el módulo compartido, no un script.
+
+| Script | Qué hace |
+|---|---|
+| `measure_baseline_s08.py` | Latencia SQL de las 5 consultas de `query_examples.py` (1 calentamiento y 2 mediciones). Ejecutar antes y después de crear el índice. |
+| `sweep_ef_search_s08.py` | Barre `hnsw.ef_search`, mide latencia y recall contra la verdad exacta (seq scan forzado) y marca el valor recomendado con ★. |
+| `compare_indexes_s08.py` | Las 5 consultas contra el índice `vector` y el `halfvec`, lado a lado. |
+| `report_index_sizes_s08.py` | Tipo, tamaño, `idx_scan` y último uso de los índices de `chunks`. |
+| `insert_synthetic_chunks_s08.py` | Inserta chunks sintéticos con embeddings reales (por defecto 100; con `30000` el baseline sin índice es medible). Limpieza: `DELETE FROM documents WHERE document_type = 'synthetic_test';` |
+
+### SQL (`scripts/sql_s08/`)
+
+```bash
+docker compose exec -T postgres psql -U estimador -d estimador < scripts/sql_s08/01_create_hnsw.sql
+```
+
+| Orden | Archivo | Contenido |
+|---|---|---|
+| 1 | `01_create_hnsw.sql` | Índice HNSW (`vector_cosine_ops`, m=16, ef_construction=128) |
+| 2 | `02_test_antipatron.sql` | `<=>` frente a `<->`: el índice se ignora sin error |
+| 3 | `03_create_halfvec.sql` | Índice paralelo sobre `(embedding::halfvec(1536))` |
+| 4 | `04_monitoring_queries.sql` | Monitorización con `pg_stat_user_indexes` |
+| 5 | `05_maintenance_cycle.sql` | `ANALYZE`, `VACUUM`, `REINDEX CONCURRENTLY` |
+| 99 | `99_revert_live_session.sql` | Deja la base como antes de la sesión |
+
+Si un índice vectorial tiene `idx_scan = 0` tras servir consultas, casi seguro el operador de
+la consulta no coincide con la clase de operador del índice.
+
+Nota: `nearest_chunks` sigue usando `embedding <=> ...` (índice `vector`). Si se crea el
+índice `halfvec`, la consulta debe hacer `CAST(embedding AS halfvec(1536))` para usarlo.
+
 ## Integración continua
 
 El workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) se ejecuta en cada push y pull request a `main`:

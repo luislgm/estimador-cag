@@ -59,6 +59,18 @@ services:
       POSTGRES_USER: estimador
       POSTGRES_PASSWORD: estimador
       POSTGRES_DB: estimador
+    # Directo de la sesión 8: ajustes para construir índices HNSW. Las construcciones en
+    # paralelo usan memoria compartida (de ahí shm_size). Los valores son conservadores
+    # para un portátil; en producción escalan con la RAM del host (shared_buffers ~25 %,
+    # effective_cache_size ~75 %).
+    shm_size: 1gb
+    command: >
+      postgres
+      -c shared_buffers=512MB
+      -c effective_cache_size=1536MB
+      -c work_mem=64MB
+      -c maintenance_work_mem=512MB
+      -c max_parallel_maintenance_workers=2
     ports:
       - "5432:5432"
     volumes:
