@@ -90,32 +90,19 @@ se consulta. Y lo que entra por `/search` termina en una lista de chunks que nad
 Entorno: `docker compose up -d` con el stack levantado (API en `localhost:8000`, Postgres en
 `localhost:5432`) y `OPENAI_API_KEY` en `.env`. La transcripción tiene 2 854 caracteres y 890 tokens.
 
+Todo el trace (pasos 1, 2a, 2b, 2c y los controles) se reproduce con un solo script cliente,
+[`examples/trace_s09.py`](examples/trace_s09.py), que no añade comportamiento al servicio:
+
+```bash
+PYTHONUTF8=1 DATABASE_URL="postgresql+psycopg://estimador:estimador@localhost:5432/estimador" \
+  uv run python examples/trace_s09.py     # por defecto, examples/transcripts/02_ambiguous.txt
+```
+
 ### Paso 1 — Embeber la transcripción completa
 
 El servicio no expone un endpoint que devuelva el vector (solo lo calcula por dentro en `/search`),
-así que uso un script cliente de pocas líneas que llama al mismo `OpenAIEmbedder`:
-
-```python
-# trace_step1.py (se ejecuta con: uv run python trace_step1.py vec_full.json)
-import json
-import math
-import sys
-
-import tiktoken
-
-sys.path.insert(0, ".")
-from app.embedding_pipeline.embedder import OpenAIEmbedder
-
-text = open("examples/transcripts/02_ambiguous.txt", encoding="utf-8").read()
-tokens = len(tiktoken.get_encoding("cl100k_base").encode(text))
-vector = OpenAIEmbedder().embed_one(text)
-norm = math.sqrt(sum(x * x for x in vector))
-print(f"chars={len(text)} tokens={tokens}")
-print(f"dimension={len(vector)} norm={norm:.6f}")
-print(f"first={vector[0]!r} last={vector[-1]!r}")
-print("first5=", [round(x, 5) for x in vector[:5]])
-json.dump(vector, open(sys.argv[1], "w"))
-```
+así que el script llama directamente al mismo `OpenAIEmbedder` que usa la ingesta (función `step1`
+de `examples/trace_s09.py`).
 
 Respuesta cruda:
 
@@ -289,12 +276,8 @@ sync" de BUD-2024-007 (reparto de comida a domicilio, ecommerce). Ese sí roza u
 cliente quiere ver el stock en el panel. Recortar la transcripción no cambia el fondo del resultado.
 
 **2c. Vector de la transcripción completa directo contra el almacén** (el endpoint no acepta vectores,
-así que uso la misma función `nearest_chunks` que usa `/search`, con el vector del paso 1):
-
-```bash
-PYTHONUTF8=1 DATABASE_URL="postgresql+psycopg://estimador:estimador@localhost:5432/estimador" \
-  uv run python trace_step2.py vec_full.json     # ver el script en el apéndice
-```
+así que el script usa la misma función `nearest_chunks` que usa `/search`, con el vector del paso 1;
+función `step2_store` de `examples/trace_s09.py`):
 
 ```
 ## Transcripcion completa (890 tokens), k=5
@@ -420,6 +403,17 @@ presupuesto. Mi reacción de lector fue "bien, acertó el tema", y eso es peligr
   no perder esos 0,12 de distancia.
 
 ### Otros
+- **El chunk pierde los totales de su presupuesto.** Cada resultado es un componente suelto con
+  sus horas (`Cart and checkout service · 140 h`), pero sin el total del presupuesto al que
+  pertenece: BUD-2024-005 suma 460 h en 4 componentes, y ese dato está en `total_estimated_hours`
+  del JSON original, pero no en ningún chunk (la cabecera del chunk estructural solo lleva
+  proyecto, sector, año y tecnología). En 2c salen justo los cuatro componentes de BUD-2024-005, y
+  aun así nada le dice al generador que son el presupuesto completo ni cuánto sumó. Para estimar
+  coste y plazo hace falta ese nivel "presupuesto". **Propuesta:** que el ensamblador de contexto
+  agrupe los chunks recuperados por `budget_id` y les añada los totales del presupuesto padre
+  (horas totales y número de componentes). Hoy la tabla `documents` no los guarda: habría que
+  persistirlos en la ingesta o indexar también el chunk padre del chunking jerárquico de la
+  Sesión 7, que ya incluye `Total estimated hours`.
 - **PII en la consulta.** `/search` no pasa por los guardarraíles de entrada que sí tiene `/estimate`:
   el nombre real del cliente ("Rubén Castaño", "Casa Castaño") se envía a OpenAI para embeber.
 - **El corpus no cubre lo pedido.** No hay presupuestos de retail, fidelización ni paneles de
@@ -456,7 +450,7 @@ flowchart TB
       NEED["NUEVO · Extractor de necesidades<br/>transcripción → lista de necesidades<br/>(consultas cortas, idioma del corpus)"]:::new
       RET["NUEVO · Retriever por necesidad<br/>top-k + umbral calibrado<br/>+ filtros de metadata"]:::new
       SEL["NUEVO · Selector con diversidad<br/>máx. N chunks por presupuesto<br/>+ señal 'sin evidencia'"]:::new
-      AUG["NUEVO · Ensamblador de contexto<br/>chunks → bloque de ejemplos<br/>con budget_id y horas"]:::new
+      AUG["NUEVO · Ensamblador de contexto<br/>agrupa los chunks por budget_id<br/>+ totales del presupuesto padre"]:::new
     end
 
     SVC["services/estimation (existente)<br/>guardrails → prompt → LLM → guardrails"]:::mod
@@ -477,7 +471,7 @@ flowchart TB
   NEED -->|"necesidades[]"| RET
   RET -->|"candidatos + distancias"| SEL
   SEL -->|"chunks elegidos + huecos"| AUG
-  AUG -->|"ejemplos + procedencia"| SVC
+  AUG -->|"presupuestos con totales + procedencia"| SVC
   EX -.->|respaldo| SVC
   RET --> PGV
   EP4 --> RET
@@ -494,75 +488,27 @@ flowchart TB
 **Responsabilidades, datos y prioridad.** El **extractor de necesidades** convierte la transcripción
 en consultas cortas en el idioma del corpus (fallos 2 y 5). El **retriever** busca por necesidad con
 umbral y filtros; el **selector** limita los chunks por presupuesto y marca como "hueco" lo que no tiene
-evidencia (fallos 3 y 4). El **ensamblador** pasa los elegidos al prompt con `budget_id` y horas, y el
-**conductor** une las etapas (fallo 1). La **evaluación** mide recall@k sobre transcripciones etiquetadas.
-Flujo de datos: transcripción → `necesidades[]` → candidatos con distancia → chunks elegidos + huecos →
-ejemplos con procedencia → prompt. **Atacaría primero el extractor de necesidades:** está en la raíz de
+evidencia (fallos 3 y 4). El **ensamblador** agrupa los elegidos por `budget_id`, les añade los totales
+del presupuesto padre (horas totales y número de componentes) y los pasa al prompt con su procedencia,
+y el **conductor** une las etapas (fallo 1). La **evaluación** mide recall@k sobre transcripciones
+etiquetadas. Flujo de datos: transcripción → `necesidades[]` → candidatos con distancia → chunks
+elegidos + huecos → presupuestos con sus totales y procedencia → prompt. **Atacaría primero el extractor de necesidades:** está en la raíz de
 tres de los cinco fallos y mejora todo lo que viene detrás sin tocar el almacén; en el trace, la intención
 destilada en inglés baja la mejor distancia de 0,608 a 0,499 sin cambiar ni un chunk.
 
 ---
 
-## Apéndice: script del paso 2c / controles
+## Apéndice: script del trace
 
-```python
-# trace_step2.py — uso: uv run python trace_step2.py vec_full.json
-import asyncio
-import json
-import statistics
-import sys
-from collections import Counter
+[`examples/trace_s09.py`](examples/trace_s09.py) reproduce la sección 2 completa:
 
-sys.path.insert(0, ".")
-from app.embedding_pipeline.db import get_sessionmaker
-from app.embedding_pipeline.embedder import OpenAIEmbedder
-from app.embedding_pipeline.store import nearest_chunks
+| Función | Paso | Qué hace |
+|---|---|---|
+| `step1` | 1 | Embebe la transcripción con `OpenAIEmbedder` e imprime caracteres, tokens, dimensión, norma y primeras componentes. |
+| `step2_http` | 2a y 2b | `POST /search` con la transcripción completa (422) y con sus primeros 2 000 caracteres (top-5). Si la API no responde, se salta. |
+| `step2_store` | 2c y controles | El vector del paso 1 contra `nearest_chunks`, estadísticas de distancia sobre todos los chunks y las tres consultas de control. |
 
-CONTROLS = [
-    (
-        "Intencion destilada (EN)",
-        "online store for gourmet food with loyalty points program, sales dashboard, "
-        "card payments and order confirmation emails",
-    ),
-    (
-        "Intencion destilada (ES)",
-        "tienda online de productos gourmet con programa de puntos, panel de ventas, "
-        "pago con tarjeta y correo de confirmacion de pedido",
-    ),
-    ("Control fuera de dominio", "quantum chemistry simulation of protein folding on GPU clusters"),
-]
-
-
-def component(row) -> str:
-    flat = " ".join(row.content.split())
-    return flat.split("Component:")[1].split("Description:")[0].strip()
-
-
-def show(rows, with_doc: bool = True) -> None:
-    for r in rows:
-        doc = f" doc={r.document_id} {r.meta.get('budget_id')}" if with_doc else ""
-        print(f"{r.distance:.4f} chunk={r.id}{doc} | {component(r)}")
-
-
-async def main() -> None:
-    full = json.load(open(sys.argv[1]))
-    async with get_sessionmaker()() as s:
-        print("## Transcripcion completa (890 tokens), k=5")
-        show(await nearest_chunks(s, full, 5))
-        ranked = await nearest_chunks(s, full, 1000)
-        d = [r.distance for r in ranked]
-        q = statistics.quantiles(d, n=4, method="inclusive")
-        print(
-            f"\n## Distancias sobre los {len(d)} chunks: min={min(d):.4f} p25={q[0]:.4f} "
-            f"mediana={statistics.median(d):.4f} max={max(d):.4f} (rango={max(d) - min(d):.4f})"
-        )
-        print(f"## Distancia del top-1 al top-5: {d[0]:.4f} -> {d[4]:.4f}")
-        print(f"## Documentos en el top-10: {dict(Counter(r.document_id for r in ranked[:10]))}")
-        emb = OpenAIEmbedder()
-        for label, query in CONTROLS:
-            print(f"\n## {label}: {query!r}")
-            show(await nearest_chunks(s, emb.embed_one(query), 5), with_doc=False)
-
-
-asyncio.run(main())
-```
+Acepta otra transcripción como argumento (`uv run python examples/trace_s09.py examples/transcripts/01_clear.txt`)
+y toma la URL de la API de `ESTIMATOR_BASE_URL` (por defecto `http://localhost:8000`). Entre ejecuciones,
+la cuarta decimal de alguna distancia puede variar en una unidad: los embeddings de OpenAI no son
+deterministas del todo.
