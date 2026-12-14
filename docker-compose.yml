@@ -1,6 +1,10 @@
 services:
   api:
-    build: .
+    build:
+      context: .
+      args:
+        # Cross-encoder reranking (session 10): installs sentence-transformers + CPU torch
+        INSTALL_RERANK: "true"
     image: estimador-cag:local
     ports:
       - "8000:8000"
@@ -12,6 +16,9 @@ services:
       DATABASE_URL: postgresql+psycopg://estimador:estimador@postgres:5432/estimador
       # Para los scripts que llaman a la API desde dentro del contenedor (query_examples.py)
       ESTIMATOR_API_URL: http://api:8000
+    volumes:
+      # Reranking model downloaded from Hugging Face once, kept across container restarts
+      - hf_cache:/home/appuser/.cache/huggingface
     depends_on:
       postgres:
         condition: service_healthy
@@ -83,6 +90,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  hf_cache:
   phoenix_data:
   redis_data:
   postgres_data:

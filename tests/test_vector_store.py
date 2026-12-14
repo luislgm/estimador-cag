@@ -41,6 +41,7 @@ from app.embedding_pipeline.db import (
     get_sessionmaker,
 )
 from app.embedding_pipeline.embedder import OpenAIEmbedder
+from app.embedding_pipeline.retrieval import RerankerUnavailable, get_reranker
 from app.embedding_pipeline.router import get_embedder
 from app.embedding_pipeline.schemas import Budget, SearchRequest
 from app.main import app
@@ -200,6 +201,7 @@ def test_migration_creates_exactly_the_model_schema(migrated):
         "ix_chunks_document_id",
         "ix_chunks_chunk_type",
         "ix_chunks_metadata_gin",
+        "ix_chunks_content_tsv",  # session 10: full-text search (migration 0003)
     }  # ningún índice vectorial: todavía no
 
 
@@ -340,6 +342,139 @@ async def test_search_embedding_failure_returns_500(api):
     response = await api.client.post("/search", json={"query": "auth"})
 
     assert response.status_code == 500
+
+
+# --- Session 10: full-text branch, hybrid search and reranking ---
+
+
+class FakeReranker:
+    """Scores 1.0 the chunks that contain `favourite`, 0.0 the rest."""
+
+    model_name = "fake"
+
+    def __init__(self, favourite: str, error: Exception | None = None):
+        self.favourite = favourite
+        self.error = error
+        self.calls = []
+
+    def score(self, query, documents):
+        if self.error:
+            raise self.error
+        self.calls.append(list(documents))
+        return [1.0 if self.favourite in d else 0.0 for d in documents]
+
+
+async def ingest_sample(api, budgets=3):
+    for budget in SAMPLE[:budgets]:
+        await api.client.post("/embeddings/ingest", json=ingest_payload(budget))
+
+
+@needs_postgres
+async def test_generated_tsvector_is_stemmed_with_the_english_configuration(api):
+    await ingest_sample(api, budgets=1)
+
+    async with api.sessions() as session:
+        tsv = await session.scalar(text("SELECT content_tsv::text FROM chunks ORDER BY id LIMIT 1"))
+
+    assert "'authent'" in tsv  # "authentication" stemmed
+    assert "'the'" not in tsv  # stop word dropped
+
+
+@needs_postgres
+async def test_keyword_chunks_matches_any_word_and_ranks_by_overlap(api):
+    await ingest_sample(api)
+
+    async with api.sessions() as session:
+        rows = await store.keyword_chunks(session, "PSD2 open banking connectors", 5)
+        nothing = await store.keyword_chunks(session, "the and of", 5)
+
+    assert rows[0].meta["component_id"] == "PSD2-002"
+    assert [r.rank for r in rows] == sorted((r.rank for r in rows), reverse=True)
+    assert len(rows) > 1  # OR semantics: chunks sharing only some words match too
+    assert nothing == []  # only stop words: no lexemes, no matches
+
+
+@needs_postgres
+async def test_nearest_chunks_raises_ef_search_for_a_wide_recall(api):
+    await ingest_sample(api, budgets=1)
+
+    async with api.sessions() as session:
+        await store.nearest_chunks(session, vector_1536("q"), 50)
+        ef_search = await session.scalar(text("SELECT current_setting('hnsw.ef_search')"))
+
+    assert ef_search == "50"
+
+
+@needs_postgres
+async def test_search_hybrid_mode_fuses_both_branches(api):
+    await ingest_sample(api)
+
+    response = await api.client.post(
+        "/search", json={"query": "PSD2 open banking connectors", "k": 5, "mode": "hybrid"}
+    )
+
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["mode"], body["rerank"]) == ("hybrid", False)
+    assert {"vector_ms", "keyword_ms", "total_ms"} <= set(body["timings_ms"])
+    results = body["results"]
+    assert len(results) == 5
+    assert "PSD2-002" in [r["metadata"]["component_id"] for r in results]
+    assert [r["rrf_score"] for r in results] == sorted(
+        (r["rrf_score"] for r in results), reverse=True
+    )
+    assert any(r["keyword_rank"] is not None for r in results)
+
+
+@needs_postgres
+async def test_search_rerank_reorders_a_wide_recall(api):
+    await ingest_sample(api)
+    fake = FakeReranker(favourite="Settlement reconciliation")
+    app.dependency_overrides[get_reranker] = lambda: fake
+
+    response = await api.client.post("/search", json={"query": "payments", "k": 2, "rerank": True})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["mode"], body["rerank"]) == ("vector", True)
+    assert "Settlement reconciliation" in body["results"][0]["content"]
+    assert body["results"][0]["rerank_score"] == 1.0
+    assert len(fake.calls[0]) == 12  # recall_k=50 > 12 chunks: the whole store is rescored
+    assert "rerank_ms" in body["timings_ms"]
+
+
+@needs_postgres
+async def test_search_defaults_come_from_the_configuration(api, monkeypatch):
+    await ingest_sample(api, budgets=1)
+    fake = FakeReranker(favourite="PSD2")
+    app.dependency_overrides[get_reranker] = lambda: fake
+    monkeypatch.setenv("SEARCH_MODE", "hybrid")
+    monkeypatch.setenv("RERANK_ENABLED", "true")
+    get_settings.cache_clear()
+    try:
+        configured = (await api.client.post("/search", json={"query": "banking"})).json()
+        overridden = (
+            await api.client.post(
+                "/search", json={"query": "banking", "mode": "vector", "rerank": False}
+            )
+        ).json()
+    finally:
+        get_settings.cache_clear()
+
+    assert (configured["mode"], configured["rerank"]) == ("hybrid", True)
+    assert (overridden["mode"], overridden["rerank"]) == ("vector", False)
+
+
+@needs_postgres
+async def test_search_rerank_without_the_extra_returns_503(api):
+    await ingest_sample(api, budgets=1)
+    missing = FakeReranker("x", error=RerankerUnavailable("uv sync --extra rerank"))
+    app.dependency_overrides[get_reranker] = lambda: missing
+
+    response = await api.client.post("/search", json={"query": "auth", "rerank": True})
+
+    assert response.status_code == 503
+    assert "--extra rerank" in response.json()["detail"]
 
 
 @needs_postgres

@@ -194,6 +194,15 @@ class IngestResponse(BaseModel):
 class SearchRequest(BaseModel):
     query: str = Field(..., examples=["REST API with OAuth authentication for fintech sector"])
     k: int = Field(default=5, ge=1, le=50)
+    # Session 10: None = use the configured default (SEARCH_MODE, RERANK_ENABLED)
+    mode: Literal["vector", "hybrid"] | None = Field(
+        default=None,
+        description="vector: cosine k-NN; hybrid: vector + full-text fused with RRF",
+    )
+    rerank: bool | None = Field(
+        default=None,
+        description="Rerank a wide recall set (SEARCH_RECALL_K) with a cross-encoder",
+    )
 
     @field_validator("query")
     @classmethod
@@ -211,12 +220,24 @@ class SearchResult(BaseModel):
     document_id: int
     chunk_type: str
     content: str
-    distance: float = Field(..., description="Distancia coseno: 0 idénticos, 1 sin relación")
+    distance: float | None = Field(
+        ...,
+        description="Distancia coseno: 0 idénticos, 1 sin relación "
+        "(null if only the keyword branch recalled the chunk)",
+    )
     metadata: dict[str, Any]
+    keyword_rank: float | None = Field(default=None, description="ts_rank_cd (hybrid mode)")
+    rrf_score: float | None = Field(default=None, description="Fused RRF score (hybrid mode)")
+    rerank_score: float | None = Field(default=None, description="Cross-encoder score")
 
 
 class SearchResponse(BaseModel):
     query: str
     k: int
+    mode: Literal["vector", "hybrid"]
+    rerank: bool
     search_time_ms: int
+    timings_ms: dict[str, float] = Field(
+        default_factory=dict, description="Retrieval stages, embedding excluded"
+    )
     results: list[SearchResult]

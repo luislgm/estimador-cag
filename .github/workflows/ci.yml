@@ -86,8 +86,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Exportar dependencias del lockfile
-        # Todos los grupos: también las de desarrollo y la interfaz (Streamlit)
-        run: uv export --locked --all-groups --no-emit-project --format requirements-txt -o requirements.txt
+        # Todos los grupos: también las de desarrollo y la interfaz (Streamlit). Y los extras:
+        # el reranker (sentence-transformers, transformers) va en la imagen de docker-compose.
+        # torch+cpu no está en PyPI y pip-audit lo salta, como el modelo de spaCy
+        run: uv export --locked --all-groups --all-extras --no-emit-project --format requirements-txt -o requirements.txt
       - name: pip-audit (vulnerabilidades conocidas)
         run: uvx pip-audit -r requirements.txt --require-hashes --disable-pip
 

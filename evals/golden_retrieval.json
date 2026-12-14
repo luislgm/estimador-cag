@@ -1,0 +1,35 @@
+{
+  "description": "Session 10 retrieval golden set: project descriptions to estimate, with the historical budgets (data/budgets_sample.json) that are really useful to estimate them, annotated by hand. Relevance is judged at budget level: a retrieved chunk counts as relevant if its budget_id is in relevant_budgets. Queries are in English, the corpus language, as the query reformulation stage proposed in session 9 would produce them.",
+  "queries": [
+    {
+      "id": "q1_gourmet_shop",
+      "query": "Online shop for a gourmet food store: product catalog, shopping cart, card payments at checkout, stock visibility and order confirmation emails.",
+      "relevant_budgets": ["BUD-2024-005", "BUD-2024-006", "BUD-2024-007"],
+      "notes": "005 is a storefront with catalog, cart and checkout; 006 a marketplace with order management and payments; 007 a grocery app with real-time inventory sync. Trap: BUD-2024-003 is a payments gateway with a merchant dashboard, close in vector space ('payments', 'dashboard') but useless to estimate a shop."
+    },
+    {
+      "id": "q2_banking_app",
+      "query": "Backend for a mobile banking app: customer login with OAuth 2.0, PSD2 open banking connectors to other banks and a transaction ledger.",
+      "relevant_budgets": ["BUD-2024-001", "BUD-2024-016"],
+      "notes": "001 is almost the same project (OAuth, PSD2, ledger). 016 is core banking with ledger extraction. Not relevant: 003 (payments gateway, a different product), 002 (loans), 004 (robo-advisor)."
+    },
+    {
+      "id": "q3_telemedicine",
+      "query": "Telemedicine platform for a private clinic: patients book appointments, have video consultations with doctors, and records are exchanged with the hospital EHR through HL7 FHIR.",
+      "relevant_budgets": ["BUD-2024-009", "BUD-2024-010"],
+      "notes": "009 is the same project (appointments, telemedicine video, FHIR). 010 is a patient-facing remote care platform with a care team dashboard. Not relevant: 011 (pharmacy) and 012 (clinical trials), healthcare but other products."
+    },
+    {
+      "id": "q4_predictive_maintenance",
+      "query": "IoT system that collects sensor data from industrial machines and predicts failures before they happen, with a dashboard for the plant operators.",
+      "relevant_budgets": ["BUD-2024-013", "BUD-2024-015"],
+      "notes": "013 is the same project (telemetry, predictive maintenance, SCADA dashboard). 015 ingests smart meter data and forecasts load: same pipeline shape. Not relevant: 010 (wearable ingestion and alerts, healthcare) despite similar words."
+    },
+    {
+      "id": "q5_warehouse_logistics",
+      "query": "Logistics software for a distribution warehouse: stock management, loading dock scheduling and route optimization for the delivery vans.",
+      "relevant_budgets": ["BUD-2024-014", "BUD-2024-007"],
+      "notes": "014 is a warehouse management system with yard and dock scheduling. 007 has route optimization and delivery slots. Not relevant: 011 (pharmacy inventory) despite 'stock' and 'reorder'."
+    }
+  ]
+}

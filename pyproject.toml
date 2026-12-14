@@ -37,6 +37,13 @@ dependencies = [
     "uvicorn[standard]>=0.54.0",
 ]
 
+[project.optional-dependencies]
+# Cross-encoder reranking (session 10). Optional: torch is heavy and only reranking needs it
+rerank = [
+    "sentence-transformers>=5.0",
+    "torch>=2.6",
+]
+
 [project.scripts]
 estimador-cag = "estimador_cag:main"
 
@@ -51,6 +58,13 @@ package = false
 # Modelo de spaCy en español (Presidio). Solo se publica en GitHub Releases, que devolvía 403 a
 # los runners de GitHub Actions: se incluye el wheel oficial en vendor/ (mismo sha256)
 es-core-news-sm = { path = "vendor/es_core_news_sm-3.8.0-py3-none-any.whl" }
+# CPU-only torch: the reranker runs on CPU, and the default Linux wheels pull several GB of CUDA
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [

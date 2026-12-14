@@ -15,6 +15,8 @@ huérfano sin chunks. El documento y sus chunks se insertan en una sola transacc
 
 POST /search: embebe la consulta con el mismo modelo y devuelve los k chunks más cercanos
 por distancia coseno (sequential scan: todavía no hay índice vectorial).
+Session 10: hybrid mode (vector + full-text, RRF) and cross-encoder reranking, switchable per
+request or by configuration (retrieval/pipeline.py).
 
 POST /embeddings/compare: varias estrategias de chunking sobre los mismos presupuestos, con
 sus estadísticas y el top-k de cada una para unas consultas (ver comparison.py). Es síncrono
@@ -33,6 +35,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.embedding_pipeline import store
 from app.embedding_pipeline.chunker import ChunkingError, JSONStructuralChunker
 from app.embedding_pipeline.comparison import ChunkingComparator
@@ -42,6 +45,7 @@ from app.embedding_pipeline.embedder import (
     OpenAIEmbedder,
     estimate_cost_usd,
 )
+from app.embedding_pipeline.retrieval import Reranker, RerankerUnavailable, get_reranker, retrieve
 from app.embedding_pipeline.schemas import (
     CompareRequest,
     CompareResponse,
@@ -146,37 +150,73 @@ async def ingest(request: IngestRequest, embedder: Embedder, session: Session):
 
 
 @search_router.post("/search", response_model=SearchResponse, responses=ERROR_RESPONSES)
-async def search(request: SearchRequest, embedder: Embedder, session: Session) -> SearchResponse:
-    """Los k chunks más cercanos a la consulta por distancia coseno."""
+async def search(
+    request: SearchRequest,
+    embedder: Embedder,
+    session: Session,
+    reranker: Annotated[Reranker, Depends(get_reranker)],
+) -> SearchResponse:
+    """The k best chunks for the query.
+
+    mode and rerank default to SEARCH_MODE and RERANK_ENABLED, so the four configurations
+    (vector or hybrid, with or without reranking) can be switched per request or by
+    configuration, without touching code. 503 if reranking is requested but its optional
+    dependencies are not installed.
+    """
+    settings = get_settings()
+    mode = request.mode or settings.search_mode
+    rerank = settings.rerank_enabled if request.rerank is None else request.rerank
     started = time.perf_counter()
     try:
         query_vector = await run_in_threadpool(embedder.embed_one, request.query)
     except openai.OpenAIError as e:
         log.error("search_failed", error_type=type(e).__name__, error=str(e))
         raise HTTPException(status_code=500, detail=EMBEDDINGS_FAILED) from e
-    rows = await store.nearest_chunks(session, query_vector, request.k)
+    try:
+        result = await retrieve(
+            session,
+            query=request.query,
+            query_vector=query_vector,
+            k=request.k,
+            mode=mode,
+            rerank=rerank,
+            recall_k=settings.search_recall_k,
+            rrf_k=settings.rrf_k,
+            reranker=reranker,
+        )
+    except RerankerUnavailable as e:
+        log.error("search_failed", error_type=type(e).__name__, error=str(e))
+        raise HTTPException(status_code=503, detail=str(e)) from e
     response = SearchResponse(
         query=request.query,
         k=request.k,
+        mode=mode,
+        rerank=rerank,
         search_time_ms=_elapsed_ms(started),
+        timings_ms=result.timings_ms,
         results=[
             SearchResult(
-                chunk_id=row.id,
-                document_id=row.document_id,
-                chunk_type=row.chunk_type,
-                content=row.content,
-                distance=round(row.distance, 6),
-                metadata=row.meta,
+                chunk_id=chunk.id,
+                document_id=chunk.document_id,
+                chunk_type=chunk.chunk_type,
+                content=chunk.content,
+                distance=chunk.distance,
+                metadata=chunk.meta,
+                keyword_rank=chunk.keyword_rank,
+                rrf_score=chunk.rrf_score,
+                rerank_score=chunk.rerank_score,
             )
-            for row in rows
+            for chunk in result.chunks
         ],
     )
     log.info(
         "search_completed",
         k=request.k,
-        results=len(rows),
+        mode=mode,
+        rerank=rerank,
+        results=len(response.results),
         search_time_ms=response.search_time_ms,
-        best_distance=response.results[0].distance if rows else None,
+        best_distance=response.results[0].distance if response.results else None,
     )
     return response
 

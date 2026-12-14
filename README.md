@@ -779,6 +779,39 @@ la consulta no coincide con la clase de operador del índice.
 Nota: `nearest_chunks` sigue usando `embedding <=> ...` (índice `vector`). Si se crea el
 índice `halfvec`, la consulta debe hacer `CAST(embedding AS halfvec(1536))` para usarlo.
 
+## Búsqueda híbrida y reranking (sesión 10)
+
+`POST /search` tiene dos interruptores independientes, que dan las cuatro configuraciones del ejercicio. El código está en [`app/embedding_pipeline/retrieval/`](app/embedding_pipeline/retrieval/).
+
+| Config | `mode` | `rerank` | Qué hace |
+|---|---|---|---|
+| A | `vector` | `false` | k-NN por coseno, top-k (lo de la sesión 8) |
+| B | `hybrid` | `false` | Rama vectorial y rama léxica (full-text), top-50 cada una, fusionadas con RRF; top-k |
+| C | `vector` | `true` | Top-50 vectorial, reordenado con un cross-encoder; top-k |
+| D | `hybrid` | `true` | Top-50 fusionado con RRF, reordenado con el cross-encoder; top-k |
+
+- **Por petición:** `{"query": "...", "k": 5, "mode": "hybrid", "rerank": true}`. Si no se indican, se usa la configuración.
+- **Por configuración:** `SEARCH_MODE` (`vector` por defecto), `RERANK_ENABLED` (`false`), `SEARCH_RECALL_K` (50), `RRF_K` (60) y `RERANKER_MODEL`.
+- **Rama léxica:** la migración [`0003_chunks_full_text.py`](alembic/versions/0003_chunks_full_text.py) añade la columna generada `content_tsv` (`to_tsvector('english', content)`) con un índice GIN. La configuración es `english` porque los chunks de este corpus están en inglés (el motivo está en la migración).
+- **Reranker:** cross-encoder multilingüe `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1` en CPU, como dependencia opcional (`uv sync --extra rerank`). La imagen de Docker Compose lo incluye y guarda el modelo en el volumen `hf_cache`. Si se pide `rerank` sin tenerlo instalado, la API responde 503.
+- La respuesta incluye `mode`, `rerank`, los tiempos de cada etapa (`timings_ms`) y, por resultado, `distance`, `keyword_rank`, `rrf_score` y `rerank_score`.
+
+```bash
+docker compose exec api python -m app.embedding_pipeline.retrieval.verify_reranker   # el modelo carga y puntúa
+uv run --extra rerank python scripts/eval_retrieval_s10.py --output evals/RETRIEVAL_S10.md
+```
+
+**Medición** ([informe completo](evals/RETRIEVAL_REPORT_S10.md)), con 5 consultas del golden set [`evals/golden_retrieval.json`](evals/golden_retrieval.json) anotadas a mano:
+
+| Config | Precisión@5 | Latencia p50 (ms) |
+|---|---:|---:|
+| A · Vectorial | 0,88 | 51 |
+| B · Híbrida | **0,92** | 62 |
+| C · Vectorial + rerank | 0,92 | 10 936 |
+| D · Híbrida + rerank | 0,92 | 11 501 |
+
+Conclusión: **B**. La híbrida corrige por 11 ms el caso del enunciado: la vectorial devuelve la pasarela de pagos para una app de banca. El reranking no mejora a B en este corpus de 54 chunks y cuesta segundos por consulta en CPU, así que queda desactivado por defecto.
+
 ## Integración continua
 
 El workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) se ejecuta en cada push y pull request a `main`:

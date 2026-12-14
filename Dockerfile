@@ -13,13 +13,20 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 # Wheel del modelo de spaCy (dependencia local, ver pyproject.toml)
 COPY vendor ./vendor
+# Cross-encoder reranking (session 10) is optional: CPU torch adds several hundred MB.
+# docker-compose builds with it; the published image (CI) does not
+ARG INSTALL_RERANK=false
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-install-project
+    if [ "$INSTALL_RERANK" = "true" ]; then extra="--extra rerank"; else extra=""; fi && \
+    uv sync --locked --no-dev --no-install-project $extra
 
 # --- Etapa 2: imagen final, sin uv ni herramientas de build ---
 FROM python:3.11-slim
 
-RUN useradd --create-home --uid 1000 appuser
+RUN useradd --create-home --uid 1000 appuser \
+    # Owned by appuser so the hf_cache volume (reranking model) is writable
+    && mkdir -p /home/appuser/.cache/huggingface \
+    && chown -R appuser:appuser /home/appuser/.cache
 
 WORKDIR /app
 

@@ -66,6 +66,17 @@ class Settings(BaseSettings):
     propositional_chunker_model: str = "gpt-4o-mini"
     contextual_chunker_model: str = "gpt-4o-mini"
 
+    # Retrieval (session 10): defaults for POST /search; each request can override them
+    # vector = cosine k-NN only; hybrid = vector + full-text fused with Reciprocal Rank Fusion
+    search_mode: Literal["vector", "hybrid"] = "vector"
+    # Cross-encoder reranking over a wide recall set (recall-then-rerank)
+    rerank_enabled: bool = False
+    reranker_model: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+    # Candidates recalled per branch before fusion/reranking (the final cut is the request k)
+    search_recall_k: int = Field(default=50, ge=1, le=200)
+    # RRF smoothing constant: score = sum(1 / (rrf_k + rank)); 60 is the value from the paper
+    rrf_k: int = Field(default=60, ge=1)
+
     # Trazas de las llamadas al LLM en Arize Phoenix (opcional: sin endpoint no se activa)
     phoenix_collector_endpoint: str | None = None
     phoenix_project_name: str = "estimador-cag"
